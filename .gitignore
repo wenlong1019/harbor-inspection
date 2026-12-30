@@ -1,0 +1,17 @@
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+*.py[cod]
+/results/
+/workspaces/
+/tasks/*
+!/tasks/.gitkeep
+/.web-wheels/
+/.inspection-web/
+/.web-tools/
+/.release-validation/
+*.pem
+*.key
+*.crt

@@ -1,0 +1,12 @@
+**
+!inspection_*.py
+!harbor_inspect.py
+!configs/**
+!prompts/**
+!schemas/**
+!web/**
+!.web-wheels/**
+!.web-tools/codex
+!.web-tools/codex-code-mode-host
+**/__pycache__
+**/*.pyc

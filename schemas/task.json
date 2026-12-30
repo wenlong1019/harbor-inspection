@@ -1,0 +1,19 @@
+{
+  "instruction_quality": "PASS|FAIL|UNCERTAIN",
+  "environment_quality": "PASS|FAIL|UNCERTAIN",
+  "requirements": [{
+    "category": "TIME|OBJECTIVE|INPUT|SCOPE|TOOLS|DELIVERY|ACCEPTANCE",
+    "description": "text", "status": "COMPLETE|PARTIAL|MISSING|CONFLICT|NOT_APPLICABLE",
+    "evidence": ["evidence"]
+  }],
+  "reasonableness": [{
+    "category": "UTILITY|NECESSITY|ALIGNMENT|COMPATIBILITY|RESTRICTIONS",
+    "status": "OK|DEFECT|UNVERIFIED|NOT_APPLICABLE", "reason": "text", "evidence": ["evidence"]
+  }],
+  "environment": [{
+    "category": "BASE|TOOLS|INPUT|SERVICES|ACCESS|EXTERNAL|BUILD",
+    "capability": "text", "configuration": "text",
+    "status": "SUPPORTED|PARTIALLY_SUPPORTED|UNSUPPORTED|UNVERIFIED|NOT_APPLICABLE",
+    "evidence": ["evidence"]
+  }]
+}

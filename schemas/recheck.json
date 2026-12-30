@@ -1,0 +1,14 @@
+{
+  "summary": "text",
+  "evidence": ["evidence"],
+  "limitations": ["text"],
+  "resolutions": [{
+    "static_id": "text", "reason": "text", "evidence": ["evidence"]
+  }],
+  "findings": [{
+    "static_id": "text",
+    "type": "INSTRUCTION_DEFECT|INPUT_DEFECT|ENVIRONMENT_DEFECT|TOOL_DEFECT|RESOURCE_LIMIT|JUDGEMENT_DEFECT",
+    "severity": "Critical|Major|Minor", "confirmed": "bool",
+    "description": "text", "evidence": ["evidence"], "impact": "text", "recommendation": "text"
+  }]
+}

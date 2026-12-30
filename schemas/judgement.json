@@ -1,0 +1,14 @@
+{
+  "verdict": "PASS|CONSIDER_ACCEPTANCE|FAIL|UNCERTAIN",
+  "requirements": [{
+    "id": "text", "description": "text", "rule_ids": ["text"],
+    "coverage": "FULL|PARTIAL|MISSING|NOT_ASSESSED", "reason": "text", "evidence": ["evidence"]
+  }],
+  "rules": [{
+    "id": "text", "basis": "EXPLICIT|INFERRED|UNSUPPORTED", "reason": "text", "evidence": ["evidence"]
+  }],
+  "mechanism": [{
+    "category": "IMPLEMENTATION|METRIC|WEIGHTS|FALSE_ACCEPT|FALSE_REJECT|EXCEPTIONS|STABILITY",
+    "status": "OK|DEFECT|UNVERIFIED|NOT_APPLICABLE", "reason": "text", "evidence": ["evidence"]
+  }]
+}

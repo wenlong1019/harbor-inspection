@@ -1,0 +1,11 @@
+{
+  "packages": ["../tasks"],
+  "tasks": [],
+  "models_file": "models.toml",
+  "default_models": ["codex"],
+  "max_concurrent_trials": 4,
+  "api_wait_timeout_ms": 300000,
+  "review_timeout_sec": 1800,
+  "network_retry": {"max_retries": 2, "backoff_sec": 3},
+  "inline_chars": 65000
+}

@@ -1,0 +1,9 @@
+{
+  "verdict": "PASS|FAIL|UNCERTAIN",
+  "summary": "text",
+  "limitations": ["text"],
+  "findings": [{
+    "type": "text", "severity": "Critical|Major|Minor", "confirmed": "bool",
+    "description": "text", "evidence": ["evidence"], "impact": "text", "recommendation": "text"
+  }]
+}

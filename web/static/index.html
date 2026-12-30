@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#f5f7fa">
+<title>Harbor 质检平台</title>
+<link rel="icon" href="/static/brand.svg">
+<link rel="stylesheet" href="/static/site.css">
+<script defer src="/static/app.js"></script>
+</head>
+<body>
+<header hidden><div class="wrap">
+ <a class="brand" href="#reports"><img src="/static/brand.svg" alt="">Harbor <b>质检平台</b></a>
+ <nav><a href="#reports" data-tab="reports"><i data-i="chart-no-axes-combined"></i>评测报告</a><a href="#packages" data-tab="packages"><i data-i="package"></i>任务包</a></nav>
+ <div class="header-tools"><span class="online"><i></i>服务在线</span><button class="plain" data-action="help" aria-label="使用指南" title="使用指南"><i data-i="circle-help"></i></button></div>
+</div></header>
+<main class="wrap" id="view"><div class="empty">正在读取评测数据…</div></main>
+<dialog aria-labelledby="dialog-title"></dialog>
+<div id="toast" role="status" hidden></div>
+</body>
+</html>

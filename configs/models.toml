@@ -1,0 +1,24 @@
+[gateways.responses]
+max_concurrent_trials = 4
+[gateways.responses.agent_env]
+CODEX_API_BASE_URL = "CODEX_API_BASE_URL"
+CODEX_API_KEY = "CODEX_API_KEY"
+
+[gateways.anthropic]
+max_concurrent_trials = 4
+[gateways.anthropic.agent_env]
+ANTHROPIC_BASE_URL = "ANTHROPIC_BASE_URL"
+ANTHROPIC_API_KEY = "ANTHROPIC_API_KEY"
+
+[models.codex]
+id_env = "CODEX_MODEL"
+agent = "codex"
+reasoning_effort = "xhigh"
+gateway = "responses"
+max_concurrent_trials = 2
+
+[models.claude-code]
+id_env = "CLAUDE_CODE_MODEL_ID"
+agent = "claude-code"
+gateway = "anthropic"
+max_concurrent_trials = 2

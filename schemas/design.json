@@ -1,0 +1,10 @@
+{
+  "summary": "text", "inputs": "text", "flow": ["text"],
+  "rules": [{
+    "id": "text", "description": "text", "calculation": "text", "threshold": "text",
+    "weight": "text", "evidence": ["evidence"]
+  }],
+  "aggregation": "text", "pass_condition": "text", "full_condition": "text",
+  "scale": {"full_test": "EQ|GE|LE|COMPOSITE|UNKNOWN", "full_value": "text", "failure_value": "text"},
+  "exceptions": "text", "outputs": "text", "evidence": ["evidence"], "limitations": ["text"]
+}
