@@ -41,13 +41,13 @@ def append_evidence(root, job, **fields):
     return dict(offset=offset, sha256=hashlib.sha256(line).hexdigest())
 
 
-def response_record(root, job, pointer):
+def response_record(root, job, pointer, *, allow_rejected=False):
     with (root / "evidence.jsonl").open("rb") as stream:
         stream.seek(pointer["offset"])
         line = stream.readline()
     data = json.loads(line)
     if (hashlib.sha256(line).hexdigest() != pointer["sha256"] or data["unit"] != job["path"]
-            or data["digest"] != job["digest"] or data["error"] is not None
+            or data["digest"] != job["digest"] or (data["error"] is not None and not allow_rejected)
             or not isinstance(data["response"], str)):
         raise ValueError("原始回复与审核单元不匹配")
     return data

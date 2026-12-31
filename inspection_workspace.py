@@ -89,6 +89,7 @@ def step_index(path, steps, budget=16000):
 
 def environment_text(name, text):
     """Preserve line numbers. Share only runtime settings from task.toml."""
+    sections = {"[agent]", "[environment]", "[verifier]", "[verifier.environment]"}
     rows = []
     section = ""
     for line in text.splitlines():
@@ -96,12 +97,12 @@ def environment_text(name, text):
             stripped = line.strip()
             if stripped.startswith("["):
                 section = stripped
-                allowed = section in {"[agent]", "[environment]", "[verifier]"}
+                allowed = section in sections
             else:
                 key = stripped.partition("=")[0].strip()
-                allowed = (section in {"[agent]", "[environment]", "[verifier]"} and key in {
+                allowed = (section in sections and key in {
                     "timeout_sec", "build_timeout_sec", "cpus", "memory_mb", "storage_mb", "gpus",
-                    "allow_internet", "docker_image", "environment_mode", "workdir", "network"
+                    "allow_internet", "docker_image", "environment_mode", "workdir", "network", "network_mode"
                 } or not section and key in {"schema_version", "artifacts"})
             if not allowed:
                 line = ""
@@ -110,6 +111,29 @@ def environment_text(name, text):
             line = "[REDACTED]"
         rows.append(line)
     return "\n".join(rows)
+
+
+def allowed(part, name, doc):
+    if part == "task":
+        return doc["role"] in {"instruction", "environment"}
+    if part == "judgement":
+        return doc["role"] in {"instruction", "judgement"} or name == "task.toml"
+    return True
+
+
+def citation_problems(part, name, doc, start, end):
+    problems = []
+    if not doc:
+        problems.append("证据文件不存在于材料目录")
+    elif not allowed(part, name, doc):
+        problems.append(f"{part} 分区不允许引用 {doc['role']}")
+    elif not doc.get("file"):
+        problems.append("证据文件不可读，" + doc.get("unavailable", "未展开"))
+    if start > end:
+        problems.append("行号倒置")
+    if doc and doc.get("file") and (min(start, end) < 1 or max(start, end) > doc["lines"]):
+        problems.append(f"行号越界，合法范围 1–{doc['lines']}")
+    return problems
 
 
 class Workspace:
@@ -237,18 +261,18 @@ class Workspace:
             name = ref["source"]
             doc = self.catalog.get(name, {})
             a, b = ref["start"], ref["end"]
-            if not 1 <= a <= b <= doc.get("lines", 0):
-                raise ValueError(f"证据文件或行号无效 {name} L{a}-{b}")
+            if problems := citation_problems(self.output_type, name, doc, a, b):
+                raise ValueError(f"{'，'.join(problems)} {name} L{a}-{b}")
             with (self.root / doc["file"]).open(encoding="utf-8") as stream:
                 quote = "".join(islice(stream, a - 1, b))
             # A numeric assignment must end at the number boundary, e.g. 18 is not 180.
             if (doc["role"] == "environment" and re.fullmatch(r"[A-Za-z_]\w* = [0-9]+", ref["quote"])
                     and not re.search(re.escape(ref["quote"]) + r"(?![\w.])", quote)):
-                raise ValueError(f"证据原文不匹配 {name} L{a}-{b}")
+                raise ValueError(f"质检模型引文与所引材料不一致 {name} L{a}-{b}")
             if ref["quote"] not in quote and not (
                 name in self.trace_names and any(quoted_in_step(ref["quote"], line) for line in quote.split("\n") if line)
             ):
-                raise ValueError(f"证据原文不匹配 {name} L{a}-{b}")
+                raise ValueError(f"质检模型引文与所引材料不一致 {name} L{a}-{b}")
             roles.add(doc["role"])
         if role and role not in roles:
             raise ValueError("证据缺少对应来源 " + role)

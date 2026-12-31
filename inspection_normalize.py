@@ -6,7 +6,13 @@ from pathlib import Path
 import re
 
 from inspection_validator import check_shape, evidence_groups, schema
-from inspection_workspace import quoted_in_step
+from inspection_workspace import citation_problems, quoted_in_step
+
+
+class CitationErrors(ValueError):
+    def __init__(self, errors):
+        self.errors = errors
+        super().__init__("\n".join(f"{path}: {reason}" for path, ref, reason in errors))
 
 
 def citations(result):
@@ -35,6 +41,65 @@ def literal_lines(name, raw):
         if match:
             return {raw, match[2]}
     return {raw}
+
+
+def displayed(name, text):
+    """Return displayed characters and their offsets in the source line."""
+    offsets = range(len(text))
+    if Path(name).name == "instruction.md":
+        if text.startswith("- "):
+            offsets = offsets[2:]
+        for pattern in (r"\*\*([^*]+)\*\*", r"\x60([^\x60]+)\x60"):
+            visible = "".join(text[i] for i in offsets)
+            keep = []
+            start = 0
+            for m in re.finditer(pattern, visible):
+                keep.extend(offsets[start:m.start()])
+                keep.extend(offsets[m.start(1):m.end(1)])
+                start = m.end()
+            keep.extend(offsets[start:])
+            offsets = keep
+    return "".join(text[i] for i in offsets), offsets
+
+
+def restored_fragment(ref, fixed):
+    quote = ref["quote"]
+    if ("\n" in quote or "\n" in fixed["quote"] or len(quote.strip()) < 10
+            or not ref["start"] <= fixed["start"] == fixed["end"] <= ref["end"]):
+        return False
+    original = displayed(ref["source"], fixed["quote"])[0].strip(" \t")
+    return len(original) >= 10 and original == displayed(ref["source"], quote)[0].strip(" \t")
+
+
+def restore_fragment(path, ref):
+    """Recover one continuous span, ignoring outer whitespace or paired Markdown marks."""
+    name = ref["source"]
+    if "\n" in ref["quote"] or len(ref["quote"]) > 32000:
+        return
+    needle = displayed(name, ref["quote"])[0].strip(" \t")
+    if len(needle) < 10:
+        return
+    hit = None
+    with path.open(encoding="utf-8") as stream:
+        for n, raw in enumerate(islice(stream, ref["start"] - 1, ref["end"]), ref["start"]):
+            if len(raw) > 32000:
+                return
+            line = raw.rstrip("\n")
+            plain, offsets = displayed(name, line)
+            pos = plain.find(needle)
+            if pos < 0:
+                continue
+            if hit or plain.find(needle, pos + 1) >= 0:
+                return
+            left = offsets[pos - 1] + 1 if pos else 0
+            right = offsets[pos + len(needle)] if pos + len(needle) < len(offsets) else len(line)
+            span = line[left:right]
+            if needle == plain.strip(" \t"):
+                span = line
+            hit = ref | dict(start=n, end=n, quote=span)
+            if not restored_fragment(ref, hit):
+                return
+    return hit
 
 
 def restored_lines(ref, fixed):
@@ -88,7 +153,7 @@ def locate(ws, ref, allow_move):
     """Only exact text in this source. No whitespace folding, joins or approximate search."""
     name, quote = ref["source"], ref["quote"]
     doc = ws.catalog.get(name, {})
-    if not doc.get("file") or not 1 <= ref["start"] <= ref["end"] <= doc["lines"]:
+    if citation_problems(ws.output_type, name, doc, ref["start"], ref["end"]):
         return
     if name in ws.trace_names and escaped(quote) != quote and ref["start"] == ref["end"]:
         candidate = ref | dict(quote=escaped(quote))
@@ -106,6 +171,9 @@ def locate(ws, ref, allow_move):
     if ((doc["role"] == "instruction" and Path(name).name == "instruction.md") or
             (doc["role"] == "environment" and Path(name).name in {"Dockerfile", "Containerfile"})):
         if fixed := restore_range(path, ref):
+            return fixed
+    if doc["role"] in ("instruction", "environment", "judgement") and not name.endswith(".toml"):
+        if fixed := restore_fragment(path, ref):
             return fixed
     if "\n" in quote:
         if name in ws.trace_names:
@@ -164,6 +232,7 @@ def normalize(raw, kind, *, ws=None, recorded=None):
     check_shape(raw, schema(kind))
     result, journal = deepcopy(raw), {}
     edits = {}
+    errors = []
     for path, row, ref in citations(result):
         if ws is None:
             if path not in recorded.get("citations", {}):
@@ -173,20 +242,27 @@ def normalize(raw, kind, *, ws=None, recorded=None):
             if (fixed["source"] != ref["source"] or
                     not (fixed["quote"] == ref["quote"] or
                          same_lines and fixed["quote"] == escaped(ref["quote"]) or
-                         restored_lines(ref, fixed))):
+                         restored_lines(ref, fixed) or restored_fragment(ref, fixed))):
                 raise ValueError("引文修正更换了原文或来源")
         else:
             try:
                 ws.verify([ref])
                 continue
-            except ValueError:
+            except ValueError as exc:
                 movable = ref["source"] not in ws.trace_names
                 fixed = locate(ws, ref, movable)
                 if not fixed:
-                    raise
-                ws.verify([fixed])
+                    errors.append((kind + path[6:], ref, str(exc)))
+                    continue
+                try:
+                    ws.verify([fixed])
+                except ValueError:
+                    errors.append((kind + path[6:], ref, str(exc)))
+                    continue
         edits[path] = dict(before=ref.copy(), after=fixed)
         ref.update(fixed)
+    if errors:
+        raise CitationErrors(errors)
     if edits:
         journal["citations"] = edits
     if ordered := sort_ids(result):

@@ -11,7 +11,7 @@ from inspection_config import PROJECT, credentials
 from inspection_harness import parse_output, review
 from inspection_inventory import inventory, readable, static_issues
 from inspection_packages import fingerprint
-from inspection_review import RecheckWorkspace, TaskWorkspace, process
+from inspection_review import RecheckWorkspace, TaskWorkspace, process, without_supplementary
 from inspection_storage import append_evidence, now, progress, records, response_record, task_folder, write
 from inspection_validator import schema
 from inspection_workspace import rubric
@@ -108,17 +108,39 @@ def read_unit(root, job):
     except (OSError, ValueError):
         return dict(status="error", result={}, reason="阶段记录无法读取")
     try:
-        if entry["digest"] != job["digest"] or entry["status"] != "done":
+        if entry["digest"] == job["digest"] and entry["status"] == "error" and entry.get("evidence"):
+            # Older runs stored rejected reviewer answers as execution errors.
+            old = response_record(root, job, entry["evidence"], allow_rejected=True)
+            if old.get("error") and "retained" not in old and not entry["result"]:
+                return dict(status="incomplete", result={}, evidence=entry["evidence"],
+                            reason="历史质检模型输出未通过校验，未采用该次回复")
+        if entry["digest"] != job["digest"] or entry["status"] not in ("done", "incomplete"):
             raise ValueError("未通过校验或审核依据已变化")
-        record = response_record(root, job, entry["evidence"])
-        value, notes = process(parse_output(record["response"]), job["kind"],
-                               recorded=record.get("normalizations", {}))
+        record = response_record(root, job, entry["evidence"], allow_rejected=entry["status"] == "incomplete")
+        retained = record.get("retained")
+        status = "done" if retained is None else "incomplete"
+        if status != entry["status"] or (retained == []) != (record["error"] is not None):
+            raise ValueError("质检记录状态不符")
+        if retained == []:
+            value, notes = {}, {}
+        else:
+            raw = parse_output(record["response"])
+            if excluded := record.get("excluded"):
+                subset = {part: raw[part] for part in retained} if retained else raw
+                raw = without_supplementary(subset, job["kind"], excluded)
+            value, notes = process(raw, job["kind"], recorded=record.get("normalizations", {}), retained=retained)
         if value != entry["result"]:
             raise ValueError("结果与原始回复不符")
-        unit = dict(status="done", result=value, normalization=notes, evidence=entry["evidence"])
+        unit = dict(status=status, result=value, normalization=notes, evidence=entry["evidence"])
+        unit["corrections"] = record.get("attempt", 1) - 1
+        unit["excluded_count"] = len(record.get("excluded", []))
+        if status == "incomplete":
+            unit["reason"] = "质检模型输出未通过校验，未采纳无效内容"
+            if retained:
+                unit["reason"] += "，仅保留" + ("任务设计" if retained == ["task"] else "评分规则") + "结论"
         if record.get("revalidated_from"):
             unit["revalidated_from"] = record["revalidated_from"]
-        if record.get("independent_recheck"):
+        if value and record.get("independent_recheck"):
             if (job["stage"] != 3 or value["resolutions"]
                     or any(f["static_id"] != "NEW" for f in value["findings"])):
                 raise ValueError("独立复核不能引用或排除静态问题")
@@ -170,8 +192,11 @@ async def execute(run, tasks, plan, config, env):
             progress(root, job, "running")
             info = dict(digest=job["digest"], started_at=now())
 
-            def save_response(raw, error):
+            def save_response(raw, error, attempt, feedback):
                 info["evidence"] = append_evidence(root, job, response=raw, error=error,
+                                                    attempt=attempt, feedback=feedback,
+                                                    retained=getattr(ws, "retained", None),
+                                                    excluded=getattr(ws, "excluded", []),
                                                     independent_recheck=job["stage"] == 3 and not static,
                                                     normalizations=ws.normalizations)
 
@@ -185,11 +210,11 @@ async def execute(run, tasks, plan, config, env):
                     if ws.missing:
                         raise ValueError("，".join(ws.missing))
                     result = await review(ws, model, creds, config, log, save_response)
-                    status = "done"
+                    status = "incomplete" if hasattr(ws, "retained") else "done"
             except Exception as exc:
                 status, result = "error", {}
                 errors.append(label)
-                log(f"审核出错 {type(exc).__name__} {exc}"[:1000])
+                log(f"审核出错 {type(exc).__name__} {exc}".splitlines()[0][:1000])
             write(root / (job["path"] + ".json"),
                   info | dict(status=status, result=result, finished_at=now()))
             progress(root, job, status)

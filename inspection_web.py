@@ -288,7 +288,7 @@ def dashboard(request):
                 path = RESULTS / item["batch"] / group["path"] / "state.json"
                 states = load(path) if path.is_file() else {}
                 total += len(group["jobs"])
-                done += sum(states.get(j["path"]) in ("done", "unavailable", "skipped", "error") for j in group["jobs"])
+                done += sum(states.get(j["path"]) in ("done", "unavailable", "skipped", "error", "incomplete") for j in group["jobs"])
             item.update(total=total, done=done)
     try:
         agent = agent_settings()
@@ -389,6 +389,8 @@ async def evaluate(folder, info, selected, resume):
                 states = load(RESULTS / info["batch"] / "manifest.json")["states"]
                 if states.get("error"):
                     state = "partial"
+                elif states.get("incomplete"):
+                    state = "incomplete"
             if not (RESULTS / info["batch"] / "summary.json").is_file():
                 state = "failed"
     finally:

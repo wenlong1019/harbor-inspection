@@ -153,8 +153,8 @@ class Workflow(unittest.TestCase):
         put(self.task / "instruction.md", "- Produce total\n- Whole dollars")
         self.answer = lambda stage, p: answer(stage, p) | dict(
             evidence=[ref(quote="Produce total\nWhole euros") | {"end": 2}])
-        row = self.start("--stages", "1", code=1)
-        self.assertEqual(row["stage1"], "error")
+        row = self.start("--stages", "1")
+        self.assertEqual(row["stage1"], "incomplete")
 
     def test_citations_retain_original_markdown_and_config_and_exact_rule_id(self):
         text = "- **Output** Produce `total`"
@@ -183,8 +183,8 @@ class Workflow(unittest.TestCase):
         put(self.task / "instruction.md", "- **Produce** total\n- **Produce** total")
         self.answer = lambda stage, p: answer(stage, p) | dict(
             evidence=[ref(quote="Produce total") | {"end": 2}])
-        row = self.start("--stages", "1", code=1)
-        self.assertEqual(row["stage1"], "error")
+        row = self.start("--stages", "1")
+        self.assertEqual(row["stage1"], "incomplete")
 
     def test_changed_config_number_is_rejected(self):
         put(self.task / "environment/Dockerfile", 'FROM base\n    "tool_timeout_sec = 180",')
@@ -195,7 +195,9 @@ class Workflow(unittest.TestCase):
                     ref("environment/Dockerfile", "tool_timeout_sec = 18", 2)]
             return result
         self.answer = reviewer
-        self.assertEqual(self.start(code=1)["stage2"], "error")
+        row = self.start()
+        self.assertEqual((row["stage2"], row["task_quality"]), ("incomplete", "UNRATED"))
+        self.assertEqual((row["task_design_quality"], row["judgement_quality"]), ("UNRATED", "PASS"))
 
     def test_many_executions_three_calls_isolation_and_report(self):
         for i, model in enumerate(["alpha", "beta", "c", "d", "e", "f", "g"]):
@@ -420,6 +422,31 @@ class Workflow(unittest.TestCase):
         f, = load((self.run / row["report"]).with_suffix(".json"))["issues"]
         self.assertEqual(f["trials"], ["T0001", "T0002"])
 
+    def test_recheck_repairs_are_audited_and_resume_uses_valid_answer(self):
+        self.add()
+
+        def reviewer(stage, prompt):
+            data = answer(stage, prompt)
+            if stage == 3 and "纠错审核" not in prompt:
+                data["evidence"][0]["end"] = 500
+                data["evidence"].append(ref("unknown", "bad"))
+            return data
+
+        self.answer = reviewer
+        row = self.start()
+        root = (self.run / row["report"]).parent
+        records = [r for r in map(json.loads, (root / "evidence.jsonl").read_text().splitlines())
+                   if r["unit"] == "stage3" and "response" in r]
+        self.assertEqual([r["attempt"] for r in records], [1, 2])
+        first, second = records
+        self.assertIn("行号越界", first["feedback"]["citations"][0]["reason"][0])
+        self.assertIn("文件不存在", first["feedback"]["citations"][1]["reason"][0])
+        self.assertIsNone(second["error"])
+        self.assertEqual(row["stage3"], "done")
+        self.assertIn("输出纠错 1 校验通过", (root / "agent.log").read_text())
+        self.resume()
+        self.assertEqual([s for s, *_ in self.log], [1, 2, 3, 3])
+
     def test_mixed_trial_score_rejected_and_resume_only_recheck(self):
         self.add()
         self.add("beta", 1)
@@ -432,25 +459,100 @@ class Workflow(unittest.TestCase):
                 data["findings"].append(f)
             return data
         self.answer = invalid
-        row = self.start(code=1)
-        self.assertEqual((row["task_quality"], row["stage3"]), ("PASS", "error"))
+        row = self.start()
+        self.assertEqual((row["task_quality"], row["stage3"]), ("PASS", "incomplete"))
         self.answer = answer
         self.resume()
-        self.assertEqual([s for s, *_ in self.log], [1, 2, 3, 3])
+        self.assertEqual([s for s, *_ in self.log], [1, 2, 3, 3, 3, 3])
 
     def test_invalid_static_does_not_kill_recheck_and_rebinds(self):
         self.add()
         self.answer = lambda s, text: {} if s == 2 else answer(s, text)
-        row = self.start(code=1)
-        self.assertEqual(row["task_quality"], "UNCERTAIN")
+        row = self.start()
+        self.assertEqual(row["task_quality"], "UNRATED")
         self.assertEqual(row["stage3"], "done")
         self.assertIn("独立核查", (self.run / "report.md").read_text())
         self.answer = answer
         self.resume()
-        self.assertEqual([s for s, *_ in self.log], [1, 2, 3, 2, 3])
+        self.assertEqual([s for s, *_ in self.log], [1, 2, 2, 2, 3, 2, 3])
         row, = load(self.run / "summary.json")
         self.assertEqual(row["task_quality"], "PASS")
         self.assertNotIn("独立核查", (self.run / "report.md").read_text())
+
+    def test_bad_reviewer_finding_is_isolated_and_recheck_continues(self):
+        self.add()
+        def reviewer(stage, prompt):
+            data = answer(stage, prompt)
+            if stage == 2:
+                data["task"].update(verdict="FAIL", instruction_quality="FAIL",
+                                    findings=[issue(ref(quote="fabricated"), "INSTRUCTION_DEFECT")])
+            return data
+        self.answer = reviewer
+        row = self.start()
+        self.assertEqual((row["stage2"], row["stage3"]), ("incomplete", "done"))
+        self.assertEqual((row["task_quality"], row["judgement_quality"]), ("UNRATED", "PASS"))
+        self.assertEqual((row["review_process"], row["Critical"], row["unconfirmed"]), ("incomplete", 0, 0))
+        report = (self.run / row["report"]).with_suffix(".json")
+        before = load(report)
+        self.assertEqual(before["issues"], [])
+        self.assertEqual(before["brief"]["findings"], [])
+        self.assertNotIn("fabricated", (self.run / "report.md").read_text())
+        self.assertIn("质检过程记录", (self.run / "report.md").read_text())
+        self.assertEqual(len((self.run / "issues.csv").read_text().splitlines()), 1)
+        self.assertEqual(main(["report", str(self.run)]), 0)
+        self.assertEqual(load(report), before)
+
+    def test_invalid_supplement_is_excluded_without_losing_verified_result(self):
+        self.add()
+        def reviewer(stage, prompt):
+            data = answer(stage, prompt)
+            if stage == 2:
+                data["judgement"]["rules"][0]["evidence"].append(ref("missing", "invented"))
+            return data
+        self.answer = reviewer
+        row = self.start()
+        self.assertEqual((row["review_process"], row["stage2"], row["stage3"], row["task_quality"]),
+                         ("corrected", "done", "done", "PASS"))
+        root = (self.run / row["report"]).parent
+        data = load(root / "report.json")
+        self.assertEqual(data["reviews"][1]["excluded_count"], 1)
+        self.assertNotIn("invented", (root / "report.json").read_text())
+        self.assertIn("invented", (root / "evidence.jsonl").read_text())
+        self.resume()
+        self.assertEqual([s for s, *_ in self.log], [1, 2, 2, 2, 3])
+
+    def test_markdown_fragments_and_indentation_replay(self):
+        put(self.task / "instruction.md", "Produce total\n交付 **`/workspace/output/result.dwg`**，确认。")
+        put(self.task / "tests/judge.py", "CHECK_TOTAL\n    if d>limit:")
+        def reviewer(stage, prompt):
+            data = answer(stage, prompt)
+            if stage == 2:
+                data["task"]["requirements"][0]["evidence"] = [ref(quote="交付 `/workspace/output/result.dwg`", line=2)]
+                data["judgement"]["rules"][0]["evidence"] = [ref("tests/judge.py", "        if d>limit:", 2)]
+            return data
+        self.answer = reviewer
+        row = self.start()
+        self.assertEqual(row["stage2"], "done")
+        data = load((self.run / row["report"]).with_name("stage2.json"))["result"]
+        self.assertEqual(data["task"]["requirements"][0]["evidence"][0]["quote"], "交付 **`/workspace/output/result.dwg`**")
+        self.assertEqual(data["judgement"]["rules"][0]["evidence"][0]["quote"], "    if d>limit:")
+        self.resume()
+        self.assertEqual(len(self.log), 2)
+
+    def test_real_recheck_defect_survives_invalid_static(self):
+        self.add()
+        def reviewer(stage, prompt):
+            data = answer(stage, prompt)
+            if stage == 2:
+                return {}
+            if stage == 3:
+                finding = issue(ref(), "INSTRUCTION_DEFECT")
+                finding["evidence"] += data["evidence"]
+                data["findings"] = [dict(finding, static_id="NEW")]
+            return data
+        self.answer = reviewer
+        row = self.start()
+        self.assertEqual((row["static_quality"], row["task_quality"], row["Critical"]), ("UNRATED", "FAIL", 1))
 
     def test_tamper_detection_and_resume(self):
         self.add()

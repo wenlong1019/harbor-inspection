@@ -20,6 +20,8 @@ from inspection_config import PROJECT, load
 from inspection_coverage import CONSIDER, coverage_review, coverage_stats
 from inspection_packages import discover
 from inspection_reader import read
+from inspection_normalize import CitationErrors
+from inspection_review import citation_feedback, process
 from inspection_validator import schema, validate
 from inspection_reporting import aggregate
 from inspection_workspace import Workspace
@@ -183,6 +185,56 @@ class Cases(unittest.TestCase):
                          "--env-file", str(self.env), "--output", str(self.result.parent),
                          "--inspection-id", self.result.name, *extra])
 
+    def test_static_runtime_settings(self):
+        lines = ['schema_version = "1.4"', 'artifacts = ["result.dwg"]', ""]
+        for section in ("agent", "environment", "verifier", "verifier.environment"):
+            lines.extend([f"[{section}]", 'network_mode = "no-network"', "cpus = 4"])
+        put(self.task / "task.toml", "\n".join(lines + [
+            'secret = "hidden"', 'docker_image = "https://user:pass@host"',
+            '[metadata]', 'network_mode = "hidden"']))
+        ws = self.ws(2)
+        data = (ws.root / ws.catalog["task.toml"]["file"]).read_text()
+        self.assertEqual(data.splitlines()[:len(lines)], lines)
+        self.assertNotIn("hidden", data)
+        self.assertNotIn("user:pass", data)
+        item = ref("task.toml", lines[1], 2)
+        raw = dict(task=reply(1), judgement=reply(2))
+        for part in raw.values():
+            part["requirements"][0]["evidence"].append(item)
+        process(raw, "static", ws=ws)
+        raw["judgement"]["design"]["evidence"] = [item]
+        with self.assertRaisesRegex(ValueError, "缺少对应来源 judgement"):
+            process(raw, "static", ws=ws)
+
+    def test_static_distinguishes_bad_references(self):
+        ws = self.ws(1)
+        ws.catalog["binary"] = dict(role="environment", unavailable="二进制")
+        raw = dict(task=reply(1), judgement=reply(2))
+        raw["task"]["requirements"][0]["evidence"].extend([
+            ref("tests/judge.py", "CHECK_TOTAL"), ref("missing"), ref("binary"),
+            ref() | dict(start=2, end=1), ref(line=0)])
+        raw["judgement"]["requirements"][0]["evidence"].append(ref("environment/Dockerfile", "FROM base"))
+        with self.assertRaises(CitationErrors) as caught:
+            process(raw, "static", ws=ws)
+        for reason in ("task 分区不允许", "不存在", "不可读", "行号倒置", "行号越界", "judgement 分区不允许"):
+            self.assertIn(reason, str(caught.exception))
+        self.assertEqual(len(caught.exception.errors), 6)
+
+    def test_static_quote_integrity(self):
+        put(self.task / "instruction.md", "Produce total\n\nKeep 123.45!")
+        ws = self.ws(1)
+        raw = dict(task=reply(1))
+        item = ref(quote="Produce total\n\nKeep 123.45!") | dict(end=3)
+        raw["task"]["requirements"][0]["evidence"].append(item)
+        process(raw, "task_only", ws=ws)
+        for quote in ("Produce total\nKeep 123.45!", "Keep 123.46!", "Keep 123.45?"):
+            item["quote"] = quote
+            with self.assertRaisesRegex(CitationErrors, "质检模型引文与所引材料不一致") as caught:
+                process(raw, "task_only", ws=ws)
+            feedback = citation_feedback(ws, caught.exception.errors)[0]
+            self.assertIn("2|\n3|Keep 123.45!", feedback["original"])
+            self.assertIn("空行" if "\n" in quote else "标点", feedback["hint"])
+
     def test_long_reader_is_confined_to_catalog(self):
         put(self.task / "tests/judge.py", "CHECK_TOTAL\n" + "x" * 90000)
         ws = self.ws(2)
@@ -301,7 +353,7 @@ class Cases(unittest.TestCase):
             validate(r, ws)
         r = reply(2)
         r["requirements"][0]["evidence"][0]["quote"] = "not present"
-        with self.assertRaisesRegex(ValueError, "不匹配"):
+        with self.assertRaisesRegex(ValueError, "质检模型引文与所引材料不一致"):
             validate(r, ws)
 
     def test_unsupported_rule_reported_separately_from_coverage(self):

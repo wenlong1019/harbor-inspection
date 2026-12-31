@@ -437,3 +437,5 @@ dialog:has(#agent-log) {width:min(880px,94vw)}
   .finding-body .suggestion {padding:10px 12px}
   .severity {padding:2px 7px}
 }
+
+.UNRATED,.incomplete {color:#465872;background:#edf1f6}

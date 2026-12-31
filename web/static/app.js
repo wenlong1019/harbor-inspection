@@ -4,9 +4,9 @@ const view = $('#view'), dialog = $('dialog')
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
 const icon = name => `<svg class="icon" aria-hidden="true"><use href="/static/icons.svg#${name}"/></svg>`
 document.querySelectorAll('[data-i]').forEach(el => el.outerHTML = icon(el.dataset.i))
-const quality = {PASS:'通过', CONSIDER_ACCEPTANCE:'考虑接受', FAIL:'未通过', UNCERTAIN:'待核实', SKIPPED:'未评审'}
-const hues = {PASS:'#12ad90', CONSIDER_ACCEPTANCE:'#6595ed', FAIL:'#fa7770', UNCERTAIN:'#f4b644'}
-const states = {ready:'待评测', running:'评测中', done:'已完成', partial:'部分出错', failed:'评测出错', interrupted:'已中断'}
+const quality = {PASS:'通过', CONSIDER_ACCEPTANCE:'考虑接受', FAIL:'未通过', UNCERTAIN:'待核实', UNRATED:'未评定', SKIPPED:'未评审'}
+const hues = {PASS:'#12ad90', CONSIDER_ACCEPTANCE:'#6595ed', FAIL:'#fa7770', UNCERTAIN:'#f4b644', UNRATED:'#8996a8', SKIPPED:'#bac3ce'}
+const states = {ready:'待评测', running:'评测中', done:'已完成', incomplete:'已结束，部分质检输出未采纳', partial:'部分运行出错', failed:'评测出错', interrupted:'已中断'}
 const defaults = () => ({query:'', software:'', task:'', verdict:'', desc:true, page:1, metric:'issues'})
 let filters = defaults(), data, toastTimer, timer, generation = 0, chartObserver, uploading
 const selectedReports = new Set()
@@ -65,7 +65,7 @@ function renderReports() {
       <div class="toolbar"><h2>报告列表 <span id="total"></span></h2><div class="filters">
         <label class="field">${icon('search')}<input id="query" type="search" aria-label="搜索任务、问题或模型" value="${esc(filters.query)}" placeholder="搜索任务、问题或模型"></label>
         <label class="select"><select id="task" aria-label="任务筛选"><option value="">全部任务</option>${options(taskOptions,filters.task)}</select>${icon('chevron-down')}</label>
-        <label class="select"><select id="verdict" aria-label="结论筛选"><option value="">全部结论</option>${options(Object.entries(quality).slice(0,4),filters.verdict)}</select>${icon('chevron-down')}</label>
+        <label class="select"><select id="verdict" aria-label="结论筛选"><option value="">全部结论</option>${options(Object.entries(quality),filters.verdict)}</select>${icon('chevron-down')}</label>
       </div></div>
       <div id="bulk-tools" hidden>
         <label class="pick"><input type="checkbox" id="pick-page">全选本页</label>
@@ -174,7 +174,7 @@ function reportRow(r) {
       ${brief?`<small class="brief" title="${esc(brief)}">${esc(brief)}</small>`:''}</div></div></td>
     <td title="批次 ${esc(r.batch)}">${date(r.created)}<br><small class="software-label">${esc(r.software)}</small></td>
     <td>${esc(method(r))}<br><small>${esc(r.model_id)}</small></td>
-    <td>${badge(r.task_quality,r.manual_verdict)}${editButton(r)}</td>
+    <td>${badge(r.task_quality,r.manual_verdict)}${editButton(r)}${r.review_process==='incomplete'?'<br><small>质检记录不完整</small>':''}</td>
     <td>${r.coverage_total == null ? '—' : `完整 ${esc(r.coverage_full)} 项 · 部分 ${esc(r.coverage_partial)} 项<br><small>未生效 ${esc(r.coverage_missing)} 项 · 未纳入 ${esc(r.coverage_excluded)} 项</small>`}</td>
     <td title="Critical ${r.Critical} / Major ${r.Major} / Minor ${r.Minor}">${count(r)}</td>
     <td>${badge(r.judgement_quality)}<br><small>${esc(r.trace_count)} 条可读轨迹</small></td>
@@ -187,6 +187,7 @@ function renderCharts(rows) {
   let offset = 0, circles = '', legend = ''
   for (const [k,color] of Object.entries(hues)) {
     const value = rows.filter(r => r.task_quality === k).length
+    if (!value && ['UNRATED','SKIPPED'].includes(k)) continue
     const percent = n ? value/n*100 : 0
     const gap = percent === 100 ? 0 : Math.min(percent/3, 0.65)
     if (value) circles += `<circle cx="80" cy="80" r="67" pathLength="100" stroke="${color}" stroke-dasharray="${percent-gap} 100" stroke-dashoffset="-${offset}" />`
@@ -348,6 +349,7 @@ function reportOverview(r, brief, executions) {
       </div>`:''}
       ${Array.from(groups, ([name,items])=>renderGroup(name,items)).join('')}
       ${pending.length ? renderGroup(confirmed.length?'还需要核实的问题':'',pending):''}
+      ${brief.process_notes?.length ? `<details class="card notes" ${r.review_process==='incomplete'?'open':''}><summary>质检过程记录 ${icon('chevron-down')}</summary>${brief.process_notes.map(t=>`<p>${esc(t)}</p>`).join('')}</details>` : ''}
       ${brief.remarks.length ? `<details class="card notes"><summary>核查范围与限制 ${icon('chevron-down')}</summary>${brief.remarks.map(t=>`<p>${esc(t)}</p>`).join('')}</details>`:''}
     </div>
     <div class="report-side">
@@ -437,7 +439,7 @@ function renderPackages() {
         <div class="actions">
           ${data.reports.some(r=>r.batch===p.batch) ? `<button class="link" data-batch="${esc(p.batch)}">查看报告</button>` : ''}
           ${p.resumable ? `<button class="link" data-log="${esc(p.batch)}">Agent 日志</button>`:''}
-          ${p.resumable && !running && (p.stage<3 || p.state!=='done') ? `<button class="primary" data-resume="${p.id}">${p.state==='done'?'继续评测':'失败重试'}</button>`:''}
+          ${p.resumable && !running && (p.stage<3 || p.state!=='done') ? `<button class="primary" data-resume="${p.id}">${p.state==='done'?'继续评测':p.state==='incomplete'?'补充质检':'失败重试'}</button>`:''}
           <button data-start="${p.id}" ${running?'disabled':''}>${running?'评测中':p.state==='ready'?'开始评测':'重新评测'}</button>
         </div>
         ${missing?`<div class="scan-note">${icon('info')}${missing} 个任务有材料提示。所有任务均保留，按可用材料质检。</div>`:''}
@@ -515,7 +517,7 @@ function guide() {
     <h3>三阶段任务质检</h3><p>第一阶段由 Agent 提取简介，程序列出每条历史执行的 Step 数和得分。第二阶段在同一会话检查任务、环境与 Judgement。第三阶段结合已有执行复核任务问题，所有可读轨迹合并为一次调用。</p>
     <p>历史轨迹可选。任务有可读轨迹时完整质检共 3 次 Agent 调用，无轨迹时共 2 次。缺少部分材料的任务仍会列入报告。</p>
     <h3>启动评测</h3><p>上传后先在服务器本地校验。选择评测范围并确认后，系统才会将相应材料发送到已配置的模型网关。请预先脱敏。</p>
-    <h3>阅读报告</h3><p>先看「结论与建议」。点问题标题看原因和建议，展开「查看原始依据」可读文件位置和原文。点「下载 HTML」可离线查看这一页，完整报告请下载 Markdown。待核实事项单独列出。详情页按完整检查、部分检查、未生效和未纳入评分分别统计。覆盖率包含部分检查，不能单凭覆盖率判定评分规则是否合格。</p>
+    <h3>阅读报告</h3><p>先看「结论与建议」。点问题标题看原因和建议，展开「查看原始依据」可读文件位置和原文。点「下载 HTML」可离线查看这一页，完整报告请下载 Markdown。质检模型的输出错误只列在「质检过程记录」中。未评定表示没有取得有效的完整结论，待核实表示任务本身仍有疑点或材料缺口。详情页按完整检查、部分检查、未生效和未纳入评分分别统计。覆盖率包含部分检查，不能单凭覆盖率判定评分规则是否合格。</p>
     <p>可切换到全库概览或各阶段详情，并下载 Markdown 和 JSON。历史得分按原量表展示，精确数值见任务概览。</p>
     <h3>按软件筛选和批量下载</h3><p>点击页面顶部的软件名称（如 Godot），图表和列表将只显示该软件的报告。分类优先使用任务元数据，再根据任务名和简介识别，无法判断的列入「未分类」。</p>
     <p>在报告列表勾选任务，或点「全选本页」。结果跨页时，可点「全选筛选结果」。翻页、排序和切换软件会保留已选报告，下载前请核对已选数量。点「批量下载」保存 ZIP，解压后打开 index.html 查看目录和各题报告。</p>

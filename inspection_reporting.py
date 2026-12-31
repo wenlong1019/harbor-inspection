@@ -170,7 +170,7 @@ def alignment_view(d):
 
 
 LABEL = dict(PASS="通过", FAIL="不通过", UNCERTAIN="待核实", CONSIDER_ACCEPTANCE="考虑接受",
-             SKIPPED="未评审", done="已完成", skipped="无需复核", unavailable="材料不足",
+             UNRATED="未评定", incomplete="质检输出未全部采纳", SKIPPED="未评审", done="已完成", skipped="无需复核", unavailable="材料不足",
              pending="待执行", error="审核出错")
 
 
@@ -245,7 +245,7 @@ def ratings(static, gaps, findings):
     return task_grade, judge_grade, aggregate([task_grade, judge_grade])
 
 
-def static_details(root, result, review):
+def static_details(root, result, review, *, task_only=False):
     lines, docs = [], {}
     if task := result.get("task"):
         docs.update(task_documents(task))
@@ -260,7 +260,7 @@ def static_details(root, result, review):
         columns = "requirement description rules coverage reason source".split()
         export_csv(root / "coverage_matrix.csv", columns,
                    [dict(zip(columns, row)) for row in coverage(judge["requirements"])])
-    elif result:
+    elif result and task_only:
         lines += ["## Judgement 质检", "", "缺少可读的评分材料，无法确认评分质量。", ""]
     for name, data in docs.items():
         write(root / (name + ".json"), data)
@@ -346,12 +346,18 @@ def make_brief(root, jobs, row, issues, gaps):
     remarks = [g["reason"] + "。" + g["fix"] for g in gaps]
     if row["task_design_quality"] == "UNCERTAIN" and spec:
         remarks.append(notes.get("task_note") or spec["summary"])
+    process_notes = []
     for j in jobs:
-        if j["status"] in ("error", "unavailable", "skipped"):
+        if j["status"] in ("error", "incomplete"):
+            process_notes.append(TITLES[j["stage"]] + " · " + j["reason"] + "。不计入任务问题。")
+        elif j.get("corrections") or j.get("excluded_count"):
+            process_notes.append(f"阶段 {j['stage']} 自动纠错 {j['corrections']} 次，"
+                                 f"剔除无效补充引用 {j['excluded_count']} 条，已通过校验。")
+        elif j["status"] in ("unavailable", "skipped"):
             remarks.append(TITLES[j["stage"]] + " · " + j.get("reason", LABEL[j["status"]]))
     third = by_stage.get(3, {})
     if third.get("independent_recheck"):
-        remarks.append("第三阶段独立核查了任务和历史执行，当时尚未取得静态结论。")
+        process_notes.append("第三阶段独立核查了任务和历史执行，当时尚未取得静态结论。")
     if notes.get("scope"):
         remarks.append(notes["scope"])
     elif third.get("result", {}).get("limitations"):
@@ -359,8 +365,10 @@ def make_brief(root, jobs, row, issues, gaps):
     if row["manual_verdict"]:
         verdict = (f"人工结论为{LABEL[row['manual_verdict']]}，"
                    f"自动质检结论为{LABEL[row['automatic_quality']]}。")
+    elif row["task_quality"] == "UNRATED":
+        verdict = "质检过程未取得完整的有效结论，暂不评定任务质量。"
     elif row["task_quality"] == "SKIPPED":
-        verdict = "本次仅生成概览，尚未评定任务质量。"
+        verdict = "本次尚未评定任务质量。"
     elif row["judgement_quality"] == "FAIL" and row["task_design_quality"] != "FAIL":
         verdict = "评分规则未通过质检。"
     elif row["task_design_quality"] == "FAIL" and row["judgement_quality"] != "FAIL":
@@ -384,7 +392,7 @@ def make_brief(root, jobs, row, issues, gaps):
     return dict(name=row["display_name"], intro=notes.get("intro") or row["description"],
                 verdict=verdict, takeaway=takeaway, findings=findings,
                 unit_scores=unit_scores, execution_labels=notes.get("execution_labels", {}),
-                remarks=list(dict.fromkeys(remarks)))
+                process_notes=process_notes, remarks=list(dict.fromkeys(remarks)))
 
 
 def brief_markdown(row, brief):
@@ -411,6 +419,8 @@ def brief_markdown(row, brief):
         counts = [("完整检查", row["coverage_full"]), ("部分检查", row["coverage_partial"]),
                   ("检查未生效", row["coverage_missing"]), ("未纳入评分", row["coverage_excluded"])]
         lines += ["## 评分覆盖情况", "", "　·　".join(f"{name} {n} 项" for name, n in counts if n), ""]
+    if brief["process_notes"]:
+        lines += ["## 质检过程记录", ""] + ["- " + escape(t) for t in brief["process_notes"]] + [""]
     if brief["remarks"]:
         lines += ["## 核查范围与限制", ""] + ["- " + escape(t) for t in brief["remarks"]] + [""]
     return lines + ["## 查看详细依据", ""]
@@ -421,18 +431,31 @@ def task_report(root, group, created, interim):
     by_stage = {j["stage"]: j for j in jobs}
     overview, static, runtime = [by_stage.get(i, {}).get("result", {}) for i in (1, 2, 3)]
     rows = group["inventory"]
-    summary = overview.get("summary", by_stage[1].get("reason", "暂无简介"))
+    summary = overview.get("summary", "暂无简介" if by_stage[1]["status"] in ("error", "incomplete")
+                           else by_stage[1].get("reason", "暂无简介"))
     issues = merged_issues(static, runtime)
     first_grade = ratings(static, group["gaps"], list(static_findings(static).values()))[2]
     task_grade, judge_grade, quality = ratings(static, group["gaps"], issues)
     if 2 not in by_stage or by_stage[2]["status"] == "pending":
         task_grade = judge_grade = quality = first_grade = "SKIPPED"
+    elif by_stage[2]["status"] in ("error", "incomplete"):
+        # Missing reviewer output carries no task verdict. Independently proven defects still count.
+        if "task" not in static and task_grade != "FAIL":
+            task_grade = "UNRATED"
+        if "judgement" not in static and judge_grade != "FAIL":
+            judge_grade = "UNRATED"
+        if first_grade != "FAIL":
+            first_grade = "UNRATED"
+        if quality != "FAIL":
+            quality = "UNRATED"
     judge = static.get("judgement")
     review = coverage_review(judge) if judge else {}
     stats = review.get("final", {})
     counts = Counter(f["severity"] for f in issues if f["confirmed"])
     row = {k: group[k] for k in ("task", "reviewer", "model_id", "harness", "reasoning_effort")}
-    row.update(workflow_version=VERSION, created=created, description=summary, display_name=task_name(group["task"]),
+    row.update(review_process="incomplete" if any(j["status"] in ("error", "incomplete") for j in jobs)
+               else "corrected" if any(j.get("corrections") or j.get("excluded_count") for j in jobs) else "normal",
+               workflow_version=VERSION, created=created, description=summary, display_name=task_name(group["task"]),
                deliverable=overview.get("deliverable"), executions=len(rows),
                trace_count=sum(r["readable"] for r in rows), task_quality=quality, static_quality=first_grade,
                task_design_quality=task_grade, judgement_quality=judge_grade,
@@ -440,7 +463,7 @@ def task_report(root, group, created, interim):
                environment_quality=static.get("task", {}).get("environment_quality"),
                unconfirmed=sum(not f["confirmed"] for f in issues),
                report=group["path"] + "/report.md",
-               recheck_status="manual" if judge_grade not in ("PASS", "SKIPPED") else
+               recheck_status="manual" if judge_grade not in ("PASS", "SKIPPED", "UNRATED") else
                               review.get("recheck_status", "not_evaluated"),
                pending_rule_count=len(review.get("manual_rule_ids", [])))
     row["software"] = report_software(row | {"software": group.get("software")})
@@ -465,21 +488,24 @@ def task_report(root, group, created, interim):
                      "题面依据　" + markdown_evidence(overview["evidence"]), ""]
     parts[1] += history
     if 2 in by_stage:
-        parts[2] = static_details(root, static, review)
-        if not static:
-            for name in ("task_specification", "reasonableness", "environment_matrix", "judgement_design",
-                         "requirements", "scoring_analysis", "coverage_summary", "manual_review"):
+        parts[2] = static_details(root, static, review, task_only=by_stage[2]["kind"] == "task_only")
+        for part, names in (("task", ("task_specification", "reasonableness", "environment_matrix")),
+                            ("judgement", ("judgement_design", "requirements", "scoring_analysis",
+                                           "coverage_summary", "manual_review"))):
+            if part in static:
+                continue
+            for name in names:
                 if (root / (name + ".json")).exists():
                     write(root / (name + ".json"), dict(status=by_stage[2]["status"]))
-            if (root / "coverage_matrix.csv").exists():
+            if part == "judgement" and (root / "coverage_matrix.csv").exists():
                 export_csv(root / "coverage_matrix.csv", ["status"], [dict(status=by_stage[2]["status"])])
     if 3 in by_stage:
         third = by_stage[3]
         msg = third.get("reason", "")
         if third["status"] == "skipped":
             msg += "。采用静态质检结论。" if static else "。"
-        elif third["status"] == "error":
-            msg += "。复核未完成，保留静态结论。"
+        elif third["status"] in ("error", "incomplete") and static:
+            msg += "。保留已核验的静态结论。"
         parts[3] = ["## 结合历史执行复核任务", "", escape(runtime.get("summary", msg)), ""]
         if runtime:
             if third.get("independent_recheck"):
@@ -500,7 +526,10 @@ def task_report(root, group, created, interim):
                      ("　" + escape(reason) if reason else "")]
         if not parts[s]:
             parts[s] = [escape(reason or status), ""]
-        detail = ["# " + TITLES[s], "", *parts[s]]
+        detail = ["# " + TITLES[s], ""]
+        if job["status"] in ("incomplete", "error") and parts[s][0] != escape(reason or status):
+            detail += ["**质检过程**　" + escape(reason or status) + "。不计入任务问题。", ""]
+        detail += parts[s]
         if s != 1:
             if s == 2:
                 detail += render_issues(merged_issues(static, {}))
